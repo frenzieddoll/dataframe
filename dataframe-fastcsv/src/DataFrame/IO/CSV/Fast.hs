@@ -58,17 +58,25 @@ import Data.Array.IArray (array, (!))
 import Data.Array.Unboxed (UArray)
 import Data.Ix (range)
 
+import qualified Data.ByteString.Lazy as BL
 import DataFrame.IO.CSV (
+    Compression (..),
     HeaderSpec (..),
     RaggedRowPolicy (..),
     ReadOptions (..),
+    CsvEncoding (..),
     TypeSpec (..),
     UnclosedQuotePolicy (..),
+    applyUseCols,
+    decompressBytes,
     defaultReadOptions,
+    preprocessLines,
+    recodeToUtf8,
     schemaTypeMap,
     shouldInferFromSample,
     typeInferenceSampleSize,
  )
+import DataFrame.Internal.Column (takeColumn)
 import DataFrame.Internal.DataFrame (DataFrame (..))
 import DataFrame.Internal.Schema (Schema (..))
 import DataFrame.Operations.Typing (
@@ -165,15 +173,76 @@ readSeparated ::
     FilePath ->
     IO DataFrame
 readSeparated separator opts filePath = do
-    -- We use write copy mode so that we can append
-    -- padding to the end of the memory space
-    (bufferPtr, offset, len) <-
-        mmapFileForeignPtr
-            filePath
-            WriteCopy
-            Nothing
-    let mutableFile = unsafeFromForeignPtr bufferPtr offset len
-    readSeparatedFromMVec separator opts mutableFile len
+    df <-
+        if needsBytePreprocessing opts || compressionLikely opts filePath
+            then do
+                raw <- BL.readFile filePath
+                let decompressed = decompressBytes (compression opts) filePath raw
+                    recoded = recodeToUtf8 (textEncoding opts) decompressed
+                    preprocessed = preprocessLines opts recoded
+                readSeparatedFromBytes separator opts (BL.toStrict preprocessed)
+            else do
+                -- We use write copy mode so that we can append
+                -- padding to the end of the memory space
+                (bufferPtr, offset, len) <-
+                    mmapFileForeignPtr
+                        filePath
+                        WriteCopy
+                        Nothing
+                let mutableFile = unsafeFromForeignPtr bufferPtr offset len
+                readSeparatedFromMVec separator opts mutableFile len
+    return $! applyUseCols (useCols opts) (applyNRows (rowLimit opts) df)
+
+{- | Truncate to the first @n@ rows when 'rowLimit' is set, leaving the
+column set intact.  The pure CSV path handles this inside the
+streaming decoder; the fast path applies it post-hoc because the SIMD
+scanner has already classified every newline by the time we know how
+many we wanted.
+-}
+applyNRows :: Maybe Int -> DataFrame -> DataFrame
+applyNRows Nothing df = df
+applyNRows (Just n) df
+    | n < 0 = df
+    | n >= rows = df
+    | otherwise =
+        let trimmed = Vector.map (takeColumn n) (columns df)
+         in df
+                { columns = trimmed
+                , dataframeDimensions = (n, snd (dataframeDimensions df))
+                }
+  where
+    (rows, _) = dataframeDimensions df
+
+{- | Does the option set require operations on the byte buffer
+('skipRows', 'skipFooter', 'commentPrefix', 'rowLimit', 'useCols', or a
+non-default text encoding) that the mmap fast path can't perform
+in-place?
+-}
+needsBytePreprocessing :: ReadOptions -> Bool
+needsBytePreprocessing opts =
+    skipRows opts /= 0
+        || skipFooter opts /= 0
+        || maybe False (const True) (commentPrefix opts)
+        || maybe False (const True) (rowLimit opts)
+        || maybe False (const True) (useCols opts)
+        || case textEncoding opts of
+            Utf8Lenient -> False
+            _ -> True
+
+{- | True if the user explicitly asked for a compression mode that
+forces a decode, or if 'AutoCompression' is enabled and the path
+suffix suggests a compressed file.  Magic-byte sniffing happens later
+in 'decompressBytes' once the buffer is loaded.
+-}
+compressionLikely :: ReadOptions -> FilePath -> Bool
+compressionLikely opts path = case compression opts of
+    NoCompression -> False
+    GzipCompression -> True
+    AutoCompression -> hasGzExt path
+  where
+    hasGzExt p =
+        let ext = reverse (takeWhile (/= '.') (reverse p))
+         in ext == "gz" || ext == "gzip"
 
 {- | Identical to 'readSeparated' but takes an already-loaded byte buffer
 (e.g. a slice of a memory-mapped file).  The bytes are copied once into

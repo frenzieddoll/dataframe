@@ -708,7 +708,7 @@ declareColumnsFromCsvFile :: String -> DecsQ
 declareColumnsFromCsvFile path = do
     df <-
         liftIO
-            (CSV.readSeparated (CSV.defaultReadOptions{CSV.numColumns = Just 100}) path)
+            (CSV.readSeparated (CSV.defaultReadOptions{CSV.rowLimit = Just 100}) path)
     declareColumns df
 
 declareColumnsFromParquetFile :: String -> DecsQ

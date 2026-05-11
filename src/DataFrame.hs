@@ -246,8 +246,10 @@ import DataFrame.Display as Display (
 import DataFrame.Display.Terminal.Plot as Plot
 import DataFrame.Errors as Errors
 import DataFrame.IO.CSV as CSV (
+    Compression (..),
     HeaderSpec (..),
     ReadOptions (..),
+    CsvEncoding (..),
     TypeSpec (..),
     defaultReadOptions,
     fromCsv,

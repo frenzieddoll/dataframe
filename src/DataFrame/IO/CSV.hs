@@ -10,9 +10,11 @@
 
 module DataFrame.IO.CSV where
 
+import qualified Codec.Compression.GZip as GZip
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as BL
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Proxy as P
 import qualified Data.Text as T
@@ -43,6 +45,7 @@ import DataFrame.Internal.DataFrame (DataFrame (..), toSeparated)
 import DataFrame.Internal.Parsing
 import DataFrame.Internal.Schema
 import DataFrame.Operations.Typing
+import System.FilePath (takeExtension)
 import System.IO
 import Type.Reflection
 import Prelude hiding (concat, takeWhile)
@@ -204,6 +207,35 @@ data UnclosedQuotePolicy
       BestEffort
     deriving (Eq, Show)
 
+{- | How input bytes should be decoded into 'Text'.
+
+For non-UTF-8 files (e.g. Shift_JIS, latin1) pass a 'CustomEncoding'
+with the decoder of your choice.
+-}
+data CsvEncoding
+    = -- | UTF-8, invalid bytes become U+FFFD. (default)
+      Utf8Lenient
+    | -- | UTF-8, throws on invalid bytes.
+      Utf8Strict
+    | -- | Caller-supplied decoder. Name is purely for diagnostics.
+      CustomEncoding !T.Text (BS.ByteString -> T.Text)
+
+instance Show CsvEncoding where
+    show Utf8Lenient = "Utf8Lenient"
+    show Utf8Strict = "Utf8Strict"
+    show (CustomEncoding name _) = "CustomEncoding " ++ show name
+
+{- | How to decompress the raw bytes before CSV parsing.
+
+'AutoCompression' inspects the path suffix (@.gz@) and falls back to
+gzip magic-byte sniffing on the first two bytes (@1F 8B@).
+-}
+data Compression
+    = AutoCompression
+    | NoCompression
+    | GzipCompression
+    deriving (Eq, Show)
+
 -- | CSV read parameters.
 data ReadOptions = ReadOptions
     { headerSpec :: HeaderSpec
@@ -230,8 +262,42 @@ data ReadOptions = ReadOptions
     -}
     , columnSeparator :: Char
     -- ^ Character that separates column values.
-    , numColumns :: Maybe Int
-    -- ^ Number of columns to read.
+    , rowLimit :: Maybe Int
+    {- ^ Maximum number of data rows to read (excluding the header row
+    selected by 'headerSpec'). 'Nothing' reads every row.  Matches
+    pandas @nrows@ / polars @n_rows@.
+    -}
+    , skipRows :: Int
+    {- ^ Number of raw lines to skip from the start of the file
+    /before/ the header is interpreted. Lines counted here include
+    blank and commented-out lines.  Matches pandas @skiprows=N@.
+    -}
+    , skipFooter :: Int
+    {- ^ Number of raw lines to drop from the end of the file before
+    parsing. Matches pandas @skipfooter@.  Trailing blank lines count.
+    -}
+    , useCols :: Maybe [T.Text]
+    {- ^ If 'Just', only these named columns are retained in the
+    resulting 'DataFrame', in the order given.  Names not present in
+    the file are silently ignored.  Matches pandas @usecols@.
+    -}
+    , commentPrefix :: Maybe Char
+    {- ^ If 'Just c', any line whose first non-whitespace byte is @c@
+    is treated as a comment and discarded /before/ the header is
+    interpreted (just like 'skipRows').  Matches pandas @comment='#'@.
+    -}
+    , textEncoding :: CsvEncoding
+    {- ^ How to decode raw bytes into 'Text'.  Default
+    'Utf8Lenient' replaces invalid bytes with U+FFFD; use
+    'Utf8Strict' to fail loudly, or supply a custom decoder
+    via 'CustomEncoding' for non-UTF-8 files (e.g. Shift_JIS).
+    -}
+    , compression :: Compression
+    {- ^ How to decompress the input bytes.  'AutoCompression'
+    (default) sniffs the file extension and gzip magic bytes;
+    'NoCompression' reads the file verbatim; 'GzipCompression'
+    forces gzip decoding regardless of name/magic.
+    -}
     , missingIndicators :: [T.Text]
     -- ^ Values that should be read as `Nothing`.
     , fastCsvOnRaggedRow :: RaggedRowPolicy
@@ -272,7 +338,13 @@ defaultReadOptions =
         , safeReadOverrides = []
         , dateFormat = "%Y-%m-%d"
         , columnSeparator = ','
-        , numColumns = Nothing
+        , rowLimit = Nothing
+        , skipRows = 0
+        , skipFooter = 0
+        , useCols = Nothing
+        , commentPrefix = Nothing
+        , textEncoding = Utf8Lenient
+        , compression = AutoCompression
         , missingIndicators =
             ["Nothing", "NULL", "", " ", "nan", "null", "N/A", "NaN", "NAN", "NA"]
         , fastCsvOnRaggedRow = PadWithNull
@@ -345,13 +417,90 @@ ghci> D.readSeparated (D.defaultReadOptions { columnSeparator = ';' }) ".\/data\
 -}
 readSeparated :: ReadOptions -> FilePath -> IO DataFrame
 readSeparated opts !path = do
+    raw <- BL.readFile path
+    let decompressed = decompressBytes (compression opts) path raw
     let stripUtf8Bom bs = fromMaybe bs (BL.stripPrefix "\xEF\xBB\xBF" bs)
-    csvData <- stripUtf8Bom <$> BL.readFile path
+    let recoded = recodeToUtf8 (textEncoding opts) decompressed
+    let csvData = stripUtf8Bom recoded
     fmap force (decodeSeparated opts csvData)
 
+{- | Normalize input bytes so that every downstream decode site
+('TE.decodeUtf8Lenient') sees valid UTF-8.  'Utf8Lenient' (default) is
+a no-op; 'Utf8Strict' forces UTF-8 validation upfront; a
+'CustomEncoding' decodes via the supplied function and re-encodes the
+result as UTF-8 before parsing.
+-}
+recodeToUtf8 :: CsvEncoding -> BL.ByteString -> BL.ByteString
+recodeToUtf8 enc bs = case enc of
+    Utf8Lenient -> bs
+    Utf8Strict ->
+        let !_ = TE.decodeUtf8 (BL.toStrict bs)
+         in bs
+    CustomEncoding _ decoder ->
+        BL.fromStrict (TE.encodeUtf8 (decoder (BL.toStrict bs)))
+
+{- | Apply the configured 'Compression' policy to a raw byte buffer.
+Exported for tests and for the @dataframe-fastcsv@ companion reader,
+which performs the same decompression step before mmap.
+-}
+decompressBytes :: Compression -> FilePath -> BL.ByteString -> BL.ByteString
+decompressBytes mode path raw = case mode of
+    NoCompression -> raw
+    GzipCompression -> GZip.decompress raw
+    AutoCompression
+        | isGzipPath path || hasGzipMagic raw -> GZip.decompress raw
+        | otherwise -> raw
+  where
+    isGzipPath p =
+        let ext = map toLower (takeExtension p)
+         in ext == ".gz" || ext == ".gzip"
+    hasGzipMagic bs = case BL.unpack (BL.take 2 bs) of
+        [0x1f, 0x8b] -> True
+        _ -> False
+
+{- | Drop @skipRows@ leading lines, @skipFooter@ trailing lines, and any
+lines whose first non-whitespace byte equals 'commentPrefix' (if set),
+before the CSV stream parser ever sees the buffer.
+
+The implementation splits on the LF byte (0x0A) and rejoins, which
+gives the desired line-oriented semantics for both LF and CRLF
+endings without parsing quotes — comment / skipped lines that contain
+a stray quote will not break the count.  This means an embedded LF
+inside a quoted field will be miscounted, matching pandas' documented
+caveat for the same options.
+-}
+preprocessLines :: ReadOptions -> BL.ByteString -> BL.ByteString
+preprocessLines opts bs
+    | skipRows opts == 0
+    , skipFooter opts == 0
+    , isNothing (commentPrefix opts) =
+        bs
+    | otherwise =
+        let allLines = BL.split 0x0A bs
+            -- If the buffer ends in '\n', BL.split leaves a trailing
+            -- empty chunk; drop it so skipFooter counts real lines.
+            trimmedTail = case reverse allLines of
+                (last' : rest) | BL.null last' -> reverse rest
+                _ -> allLines
+            afterSkipTop = L.drop (skipRows opts) trimmedTail
+            afterSkipBot =
+                let n = length afterSkipTop - skipFooter opts
+                 in if n <= 0 then [] else L.take n afterSkipTop
+            kept = case commentPrefix opts of
+                Nothing -> afterSkipBot
+                Just c -> filter (not . isCommentLine c) afterSkipBot
+         in BL.intercalate (BL.singleton 0x0A) kept
+  where
+    isCommentLine c line =
+        case BL.uncons (BL.dropWhile isHorizontalWs line) of
+            Just (b, _) -> b == fromIntegral (ord c)
+            Nothing -> False
+    isHorizontalWs w = w == 0x20 || w == 0x09 || w == 0x0D
+
 decodeSeparated :: ReadOptions -> BL.ByteString -> IO DataFrame
-decodeSeparated !opts csvData = do
+decodeSeparated !opts csvDataRaw = do
     let sep = columnSeparator opts
+    let csvData = preprocessLines opts csvDataRaw
     let decodeOpts = Csv.defaultDecodeOptions{Csv.decDelimiter = fromIntegral (ord sep)}
     let stream = CsvStream.decodeWith decodeOpts Csv.NoHeader csvData
 
@@ -389,7 +538,7 @@ decodeSeparated !opts csvData = do
         anyEither =
             any (\n -> resolveMode n == EitherRead) columnNames
         missing = if anyEither then [] else missingIndicators opts
-    processStream missing rowsToProcess builderColsV (numColumns opts)
+    processStream missing rowsToProcess builderColsV (rowLimit opts)
 
     frozenCols <-
         V.zipWithM
@@ -404,7 +553,26 @@ decodeSeparated !opts csvData = do
                 (M.fromList (zip columnNames [0 ..]))
                 (numRows, V.length frozenCols)
                 M.empty -- TODO give typed column references
-    pure $ parseWithTypes resolveMode (schemaTypeMap (typeSpec opts)) df
+    let typed = parseWithTypes resolveMode (schemaTypeMap (typeSpec opts)) df
+    pure $! applyUseCols (useCols opts) typed
+
+{- | Project a freshly-built 'DataFrame' down to (and in the order of)
+the names in @Just ns@; if 'Nothing', the frame is returned untouched.
+Names absent from the frame are silently dropped, matching pandas'
+@usecols@ semantics.
+-}
+applyUseCols :: Maybe [T.Text] -> DataFrame -> DataFrame
+applyUseCols Nothing df = df
+applyUseCols (Just names) df =
+    let idx = columnIndices df
+        chosen = [(n, i) | n <- names, Just i <- [M.lookup n idx]]
+        newCols =
+            V.fromListN
+                (length chosen)
+                [columns df V.! i | (_, i) <- chosen]
+        newIdx = M.fromList (zip (map fst chosen) [0 ..])
+        (rows, _) = dataframeDimensions df
+     in DataFrame newCols newIdx (rows, length chosen) M.empty
 
 initializeColumns ::
     [T.Text] -> [BL.ByteString] -> ReadOptions -> IO [BuilderColumn]

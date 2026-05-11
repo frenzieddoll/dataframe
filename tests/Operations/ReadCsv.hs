@@ -5,9 +5,14 @@
 
 module Operations.ReadCsv where
 
+import qualified Codec.Compression.GZip as GZip
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified DataFrame as D
 import qualified DataFrame.Lazy.IO.CSV as Lazy
+import DataFrame.IO.CSV (decodeSeparated, decompressBytes, recodeToUtf8)
 
 import DataFrame.Internal.Column (Column (..), columnTypeString)
 import DataFrame.Internal.DataFrame (
@@ -523,9 +528,111 @@ perColumnLazyOverridesCellLevel =
                         <> columnTypeString col
             Nothing -> assertFailure "score missing (lazy)"
 
+-- skipRows drops the leading line; only "a,b\n1,2\n" remains, so the
+-- header is "a","b" and there is exactly one data row.
+skipRowsLeadingLine :: Test
+skipRowsLeadingLine =
+    TestLabel "skipRows_leading_line" $ TestCase $ do
+        let csv = "# generated 2026-01-01\na,b\n1,2\n"
+        df <- decodeCsv defaultReadOptions{D.skipRows = 1} csv
+        assertEqual "rows after skip" 1 (fst (dataframeDimensions df))
+        assertEqual "cols after skip" 2 (snd (dataframeDimensions df))
+
+-- skipFooter drops trailing summary lines before the parser sees them.
+skipFooterTrailing :: Test
+skipFooterTrailing =
+    TestLabel "skipFooter_trailing" $ TestCase $ do
+        let csv = "a,b\n1,2\n3,4\nTOTAL,7\n"
+        df <- decodeCsv defaultReadOptions{D.skipFooter = 1} csv
+        assertEqual "rows after skipFooter" 2 (fst (dataframeDimensions df))
+
+-- commentPrefix '#' filters out commented lines before header parsing,
+-- including ones interleaved with data.
+commentPrefixFilters :: Test
+commentPrefixFilters =
+    TestLabel "commentPrefix_filters" $ TestCase $ do
+        let csv = "# comment\na,b\n# inline\n1,2\n3,4\n"
+        df <- decodeCsv defaultReadOptions{D.commentPrefix = Just '#'} csv
+        assertEqual "rows after comment strip" 2 (fst (dataframeDimensions df))
+
+-- useCols selects a subset and re-orders columns by the supplied order.
+useColsProjects :: Test
+useColsProjects =
+    TestLabel "useCols_projects_and_orders" $ TestCase $ do
+        let csv = "a,b,c\n1,2,3\n4,5,6\n"
+        df <- decodeCsv defaultReadOptions{D.useCols = Just ["c", "a"]} csv
+        assertEqual "col count" 2 (snd (dataframeDimensions df))
+        case D.columnNames df of
+            ["c", "a"] -> pure ()
+            xs -> assertFailure ("useCols ordering: " <> show xs)
+
+-- rowLimit caps the number of data rows (header excluded).
+rowLimitCaps :: Test
+rowLimitCaps =
+    TestLabel "rowLimit_caps_rows" $ TestCase $ do
+        let csv = "a,b\n1,2\n3,4\n5,6\n7,8\n"
+        df <- decodeCsv defaultReadOptions{D.rowLimit = Just 2} csv
+        assertEqual "rows capped" 2 (fst (dataframeDimensions df))
+
+-- Auto-detected gzip decompression: the file is gzipped but
+-- 'AutoCompression' (the default) sniffs the magic bytes.
+gzipAutoDetect :: Test
+gzipAutoDetect =
+    TestLabel "gzip_auto_detect" $ TestCase $ do
+        let csv = "a,b\n1,2\n3,4\n"
+        let gz =
+                GZip.compress
+                    (LBS.fromStrict (TE.encodeUtf8 (T.pack csv)))
+        df <- decodeCsvBytes D.defaultReadOptions gz
+        assertEqual "rows" 2 (fst (dataframeDimensions df))
+        assertEqual "cols" 2 (snd (dataframeDimensions df))
+
+-- Custom encoding: re-decode an arbitrary byte stream as latin1.
+customEncodingLatin1 :: Test
+customEncodingLatin1 =
+    TestLabel "custom_encoding_latin1" $ TestCase $ do
+        -- "café,1\n" in latin1: 0xE9 instead of UTF-8 0xC3 0xA9.
+        let raw = LBS.pack [0x61, 0x2C, 0x62, 0x0A, 0x63, 0x61, 0x66, 0xE9, 0x2C, 0x31, 0x0A]
+        let opts =
+                D.defaultReadOptions
+                    { D.textEncoding =
+                        D.CustomEncoding
+                            "latin1"
+                            (T.pack . map (toEnum . fromEnum) . BS.unpack)
+                    }
+        df <- decodeCsvBytes opts raw
+        assertEqual "rows" 1 (fst (dataframeDimensions df))
+
+-- Helper: turn an in-memory CSV string into a DataFrame with the given options.
+decodeCsv :: D.ReadOptions -> String -> IO DataFrame
+decodeCsv opts s =
+    decodeCsvBytes opts (LBS.fromStrict (TE.encodeUtf8 (T.pack s)))
+
+decodeCsvBytes :: D.ReadOptions -> LBS.ByteString -> IO DataFrame
+decodeCsvBytes opts bs = do
+    -- decodeSeparated bypasses readSeparated, so re-apply the
+    -- compression and encoding pipeline that readSeparated would.
+    let decompressed = decompressBytes (D.compression opts) "in-memory" bs
+        recoded = recodeToUtf8 (D.textEncoding opts) decompressed
+        stripBom b =
+            case LBS.stripPrefix (LBS.pack [0xEF, 0xBB, 0xBF]) b of
+                Just b' -> b'
+                Nothing -> b
+    decodeSeparated opts (stripBom recoded)
+
+defaultReadOptions :: D.ReadOptions
+defaultReadOptions = D.defaultReadOptions
+
 tests :: [Test]
 tests =
-    [ specifyTypesNoInferenceFallback
+    [ skipRowsLeadingLine
+    , skipFooterTrailing
+    , commentPrefixFilters
+    , useColsProjects
+    , rowLimitCaps
+    , gzipAutoDetect
+    , customEncodingLatin1
+    , specifyTypesNoInferenceFallback
     , specifyTypesInferFallback
     , specifyTypesSampleSize
     , testExtraFields
