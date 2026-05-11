@@ -33,6 +33,7 @@ import qualified Operations.Statistics
 import qualified Operations.Subset
 import qualified Operations.Take
 import qualified Operations.Typing
+import qualified Operations.PhaseTwo
 import qualified Operations.Window
 import qualified Operations.WriteCsv
 import qualified Parquet
@@ -63,6 +64,7 @@ tests =
             ++ Operations.Take.tests
             ++ Operations.Typing.tests
             ++ Operations.Window.tests
+            ++ Operations.PhaseTwo.tests
             ++ Functions.tests
             ++ IO.CSV.tests
             ++ IO.JSON.tests

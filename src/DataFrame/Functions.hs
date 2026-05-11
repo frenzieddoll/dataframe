@@ -550,6 +550,56 @@ lastOrNothing = liftDecorated (Maybe.listToMaybe . reverse) "lastOrNothing" Noth
 splitOn :: T.Text -> Expr T.Text -> Expr [T.Text]
 splitOn delim = liftDecorated (T.splitOn delim) "splitOn" Nothing
 
+-- | Does the text contain the given substring?  pandas: @.str.contains@.
+contains :: T.Text -> Expr T.Text -> Expr Bool
+contains needle =
+    liftDecorated (T.isInfixOf needle) ("contains " <> T.pack (show needle)) Nothing
+
+-- | Does the text start with the given prefix?  pandas: @.str.startswith@.
+startsWith :: T.Text -> Expr T.Text -> Expr Bool
+startsWith prefix =
+    liftDecorated (T.isPrefixOf prefix) ("startsWith " <> T.pack (show prefix)) Nothing
+
+-- | Does the text end with the given suffix?  pandas: @.str.endswith@.
+endsWith :: T.Text -> Expr T.Text -> Expr Bool
+endsWith suffix =
+    liftDecorated (T.isSuffixOf suffix) ("endsWith " <> T.pack (show suffix)) Nothing
+
+-- | Lowercase the text.  pandas: @.str.lower@.
+textLower :: Expr T.Text -> Expr T.Text
+textLower = liftDecorated T.toLower "textLower" Nothing
+
+-- | Uppercase the text.  pandas: @.str.upper@.
+textUpper :: Expr T.Text -> Expr T.Text
+textUpper = liftDecorated T.toUpper "textUpper" Nothing
+
+-- | Strip leading and trailing whitespace.  pandas: @.str.strip@.
+textStrip :: Expr T.Text -> Expr T.Text
+textStrip = liftDecorated T.strip "textStrip" Nothing
+
+-- | Length of the text in characters.  pandas: @.str.len@.
+textLength :: Expr T.Text -> Expr Int
+textLength = liftDecorated T.length "textLength" Nothing
+
+{- | Replace every occurrence of @needle@ with @replacement@.  pandas:
+@.str.replace@ (literal — pass a regex via 'matchAll' / 'splitOn' if you
+need patterns).
+-}
+textReplace :: T.Text -> T.Text -> Expr T.Text -> Expr T.Text
+textReplace needle replacement =
+    liftDecorated
+        (T.replace needle replacement)
+        ("textReplace " <> T.pack (show needle) <> " " <> T.pack (show replacement))
+        Nothing
+
+-- | Does the text match the given regex anywhere?  pandas: @.str.contains(..., regex=True)@.
+regexMatch :: T.Text -> Expr T.Text -> Expr Bool
+regexMatch regex =
+    liftDecorated
+        (\t -> P.not (T.null (t =~ regex :: T.Text)))
+        ("regexMatch " <> T.pack (show regex))
+        Nothing
+
 match :: T.Text -> Expr T.Text -> Expr (Maybe T.Text)
 match regex =
     liftDecorated

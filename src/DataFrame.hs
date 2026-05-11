@@ -230,6 +230,15 @@ module DataFrame (
     module Join,
     module Statistics,
 
+    -- * Window / cumulative ops
+    module Window,
+
+    -- * Fill / interpolation
+    module Fill,
+
+    -- * Duplicates
+    module Duplicates,
+
     -- * Errors
     module Errors,
 
@@ -331,6 +340,26 @@ import DataFrame.Operations.Permutation as Permutation (
     SortOrder (..),
     shuffle,
     sortBy,
+ )
+import DataFrame.Operations.Duplicates as Duplicates (
+    KeepPolicy (..),
+    dropDuplicates,
+    duplicated,
+ )
+import DataFrame.Operations.Fill as Fill (
+    DropnaPolicy (..),
+    dropna,
+    fillBackward,
+    fillForward,
+    interpolateLinear,
+ )
+import DataFrame.Operations.Window as Window (
+    RankMethod (..),
+    cummax,
+    cummin,
+    cumprod,
+    cumsum,
+    rank,
  )
 import DataFrame.Operations.Statistics as Statistics (
     correlation,
