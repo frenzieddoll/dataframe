@@ -239,6 +239,9 @@ module DataFrame (
     -- * Duplicates
     module Duplicates,
 
+    -- * Reshape (wide ⇄ long)
+    module Reshape,
+
     -- * Errors
     module Errors,
 
@@ -352,6 +355,12 @@ import DataFrame.Operations.Fill as Fill (
     fillBackward,
     fillForward,
     interpolateLinear,
+ )
+import DataFrame.Operations.Reshape as Reshape (
+    explode,
+    getDummies,
+    melt,
+    pivotSum,
  )
 import DataFrame.Operations.Window as Window (
     RankMethod (..),
