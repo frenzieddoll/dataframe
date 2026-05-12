@@ -245,6 +245,9 @@ module DataFrame (
     -- * Group-aware verbs (transform / filter / positional)
     module Grouped,
 
+    -- * Time-series style lag / rolling
+    module TimeSeries,
+
     -- * Errors
     module Errors,
 
@@ -366,6 +369,15 @@ import DataFrame.Operations.Grouped as Grouped (
     groupNth,
     groupTail,
     transformBy,
+ )
+import DataFrame.Operations.TimeSeries as TimeSeries (
+    diff,
+    pctChange,
+    rollingMax,
+    rollingMean,
+    rollingMin,
+    rollingSum,
+    shift,
  )
 import DataFrame.Operations.Reshape as Reshape (
     explode,
