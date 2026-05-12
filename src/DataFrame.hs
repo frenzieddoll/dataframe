@@ -242,6 +242,9 @@ module DataFrame (
     -- * Reshape (wide ⇄ long)
     module Reshape,
 
+    -- * Group-aware verbs (transform / filter / positional)
+    module Grouped,
+
     -- * Errors
     module Errors,
 
@@ -355,6 +358,14 @@ import DataFrame.Operations.Fill as Fill (
     fillBackward,
     fillForward,
     interpolateLinear,
+ )
+import DataFrame.Operations.Grouped as Grouped (
+    cumcount,
+    groupFilter,
+    groupHead,
+    groupNth,
+    groupTail,
+    transformBy,
  )
 import DataFrame.Operations.Reshape as Reshape (
     explode,

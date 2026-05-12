@@ -33,6 +33,7 @@ import qualified Operations.Statistics
 import qualified Operations.Subset
 import qualified Operations.Take
 import qualified Operations.Typing
+import qualified Operations.PhaseFour
 import qualified Operations.PhaseThree
 import qualified Operations.PhaseTwo
 import qualified Operations.Window
@@ -67,6 +68,7 @@ tests =
             ++ Operations.Window.tests
             ++ Operations.PhaseTwo.tests
             ++ Operations.PhaseThree.tests
+            ++ Operations.PhaseFour.tests
             ++ Functions.tests
             ++ IO.CSV.tests
             ++ IO.JSON.tests
